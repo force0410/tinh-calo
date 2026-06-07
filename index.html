@@ -1,0 +1,2062 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SlimAI Coach - Giảm Cân & Tính Calo AI</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              950: '#020617',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- React and ReactDOM CDNs -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  
+  <!-- Babel CDN to compile JSX in browser -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <style>
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #020617;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1e293b;
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+
+  <div id="root"></div>
+
+  <!-- React Application compiled with Babel -->
+  <script type="text/babel" data-type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const { useState, useEffect, useRef } = React;
+
+    // --- INITIALIZE FIREBASE CONFIG & APP ---
+    const firebaseConfig = typeof __firebase_config !== 'undefined' 
+      ? JSON.parse(__firebase_config) 
+      : {
+          apiKey: "demo-key",
+          authDomain: "demo.firebaseapp.com",
+          projectId: "demo-project",
+          storageBucket: "demo.appspot.com",
+          messagingSenderId: "12345",
+          appId: "demo-app-id"
+        };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'giam-can-ca-nhan';
+
+    // --- GEMINI DYNAMIC SCHEMAS FOR STRUCTURED OUTPUTS ---
+    const foodSchema = {
+      type: "OBJECT",
+      properties: {
+        category: {
+          type: "STRING",
+          description: "Phải thuộc một trong các giá trị: breakfast, lunch, dinner, snack"
+        },
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              name: { type: "STRING", description: "Tên món ăn bằng tiếng Việt" },
+              amount: { type: "STRING", description: "Số lượng hoặc khối lượng, ví dụ: 200g, 1 bát, 1 quả, 1 lát" },
+              calories: { type: "INTEGER", description: "Lượng calo tự động ước lượng (kcal) dựa trên lượng thực phẩm" }
+            },
+            required: ["name", "amount", "calories"]
+          }
+        }
+      },
+      required: ["category", "items"]
+    };
+
+    const workoutSchema = {
+      type: "OBJECT",
+      properties: {
+        type: {
+          type: "STRING",
+          description: "Phải thuộc một trong hai giá trị: gym (tập tạ, kháng lực) hoặc sport (thể thao, chạy bộ, bóng đá...)"
+        },
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              name: { type: "STRING", description: "Tên bài tập hoặc môn thể thao bằng tiếng Việt" },
+              sets: { type: "INTEGER", description: "Số hiệp tập (chỉ dành cho gym, nếu là sport thì để null)" },
+              reps: { type: "INTEGER", description: "Số lần mỗi hiệp (chỉ dành cho gym, nếu là sport thì để null)" },
+              weight: { type: "INTEGER", description: "Mức tạ kg (chỉ dành cho gym, nếu là sport thì để null)" },
+              duration: { type: "INTEGER", description: "Thời gian tập luyện theo phút (chỉ dành cho sport, nếu là gym thì để null)" },
+              calories: { type: "INTEGER", description: "Ước lượng calo tiêu hao tương ứng" }
+            },
+            required: ["name", "calories"]
+          }
+        }
+      },
+      required: ["type", "items"]
+    };
+
+    function App() {
+      // --- STATE MANAGEMENT ---
+      const [user, setUser] = useState(null);
+      const [activeTab, setActiveTab] = useState('dashboard');
+      const [selectedDate, setSelectedDate] = useState(() => {
+        const today = new Date();
+        return today.toISOString().split('T')[0];
+      });
+
+      // User Profile States
+      const [profile, setProfile] = useState({
+        name: 'Hội Viên',
+        age: 26,
+        gender: 'male',
+        height: 170,
+        weight: 81,
+        targetWeight: 75,
+        lossRate: 0.5, 
+        activityLevel: 'moderate', 
+      });
+
+      // Log States for Selected Date
+      const [dailyLog, setDailyLog] = useState({
+        weight: 81,
+        meals: {
+          breakfast: [],
+          lunch: [],
+          dinner: [],
+          snack: []
+        },
+        gymWorkouts: [],
+        sports: [],
+        water: 0
+      });
+
+      // Weight History for line chart
+      const [weightHistory, setWeightHistory] = useState([
+        { date: '2026-05-15', weight: 81.0 },
+        { date: '2026-05-22', weight: 80.2 },
+        { date: '2026-05-29', weight: 79.5 },
+        { date: '2026-06-05', weight: 78.8 }
+      ]);
+
+      // Quick Use lists
+      const [quickFoods, setQuickFoods] = useState([
+        { id: 'qf1', name: 'Cơm trắng', amount: '1 bát', calories: 130, category: 'lunch' },
+        { id: 'qf2', name: 'Ức gà áp chảo', amount: '200g', calories: 330, category: 'lunch' },
+        { id: 'qf3', name: 'Trứng luộc', amount: '2 quả', calories: 155, category: 'breakfast' },
+        { id: 'qf4', name: 'Khoai lang luộc', amount: '150g', calories: 130, category: 'breakfast' }
+      ]);
+
+      const [quickWorkouts, setQuickWorkouts] = useState([
+        { id: 'qw1', name: 'Bench Press (Đẩy tạ đòn ngang)', sets: 4, reps: 10, weight: 60, type: 'gym' },
+        { id: 'qw2', name: 'Squat (Gánh đùi sau)', sets: 4, reps: 12, weight: 80, type: 'gym' },
+        { id: 'qw3', name: 'Chạy bộ ngoài trời', duration: 30, calories: 360, type: 'sport' },
+        { id: 'qw4', name: 'Đá bóng đối kháng', duration: 60, calories: 560, type: 'sport' }
+      ]);
+
+      // AI Assistant States
+      const [chatMessages, setChatMessages] = useState([
+        { role: 'assistant', text: 'Chào bạn! Tôi là Huấn luyện viên AI cá nhân của bạn. Hôm nay bạn tập luyện thế nào và muốn ăn gì nào? Hãy chia sẻ để tôi tính toán giúp bạn nhé!' }
+      ]);
+      const [chatInput, setChatInput] = useState('');
+      const [aiLoading, setAiLoading] = useState(false);
+
+      // Modals UI States
+      const [showMealModal, setShowMealModal] = useState(false);
+      const [mealCategory, setMealCategory] = useState('breakfast');
+      const [newFood, setNewFood] = useState({ name: '', amount: '', calories: '', saveQuick: false });
+
+      const [showGymModal, setShowGymModal] = useState(false);
+      const [newGym, setNewGym] = useState({ name: '', sets: 4, reps: 12, weight: 50, saveQuick: false });
+
+      const [showSportModal, setShowSportModal] = useState(false);
+      const [newSport, setNewSport] = useState({ name: 'Chạy bộ', duration: 30, calories: 360, saveQuick: false });
+
+      // Voice/Speech Recognitions
+      const [isRecording, setIsRecording] = useState(false);
+      const [aiParserText, setAiParserText] = useState('');
+      const [parserType, setParserType] = useState('food'); 
+      const [parserLoading, setParserLoading] = useState(false);
+
+      // Toast notifications
+      const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+
+      const triggerToast = (message, type = 'success') => {
+        setToast({ show: true, message, type });
+        setTimeout(() => setToast({ show: false, message: '', type }), 3000);
+      };
+
+      // --- FIREBASE AUTHENTICATION (RULE 3) ---
+      useEffect(() => {
+        const initAuth = async () => {
+          try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          } catch (err) {
+            console.error("Auth error: ", err);
+            try {
+              await signInAnonymously(auth);
+            } catch (subErr) {
+              console.error("Fallback auth failed", subErr);
+            }
+          }
+        };
+        initAuth();
+
+        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+          if (currentUser) {
+            setUser(currentUser);
+          }
+        });
+        return () => unsubscribe();
+      }, []);
+
+      // --- FIRESTORE REALTIME SYNC (RULE 1, 2 & 3) ---
+      useEffect(() => {
+        if (!user) return;
+
+        // 1. Sync User Profile
+        const profileDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'userData');
+        const unsubscribeProfile = onSnapshot(profileDocRef, (docSnap) => {
+          if (docSnap.exists()) {
+            setProfile(docSnap.data());
+          } else {
+            setDoc(profileDocRef, profile);
+          }
+        }, (error) => console.log("Profile sync error: ", error));
+
+        // 2. Sync Quick lists
+        const quickFoodsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickFoods', 'data');
+        const unsubscribeQuickFoods = onSnapshot(quickFoodsRef, (docSnap) => {
+          if (docSnap.exists()) {
+            setQuickFoods(docSnap.data().items || []);
+          } else {
+            setDoc(quickFoodsRef, { items: quickFoods });
+          }
+        }, (error) => console.log("QuickFoods sync error: ", error));
+
+        const quickWorkoutsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickWorkouts', 'data');
+        const unsubscribeQuickWorkouts = onSnapshot(quickWorkoutsRef, (docSnap) => {
+          if (docSnap.exists()) {
+            setQuickWorkouts(docSnap.data().items || []);
+          } else {
+            setDoc(quickWorkoutsRef, { items: quickWorkouts });
+          }
+        }, (error) => console.log("QuickWorkouts sync error: ", error));
+
+        // 3. Sync Daily Log for selected date
+        const dailyLogRef = doc(db, 'artifacts', appId, 'users', user.uid, 'dailyLogs', selectedDate);
+        const unsubscribeDailyLog = onSnapshot(dailyLogRef, (docSnap) => {
+          if (docSnap.exists()) {
+            setDailyLog(docSnap.data());
+          } else {
+            const initialLog = {
+              weight: profile.weight,
+              meals: { breakfast: [], lunch: [], dinner: [], snack: [] },
+              gymWorkouts: [],
+              sports: [],
+              water: 0
+            };
+            setDoc(dailyLogRef, initialLog);
+            setDailyLog(initialLog);
+          }
+        }, (error) => console.log("Daily log sync error: ", error));
+
+        // 4. Sync Weight History (RULE 2)
+        const historyRef = doc(db, 'artifacts', appId, 'users', user.uid, 'weightHistory', 'data');
+        const unsubscribeHistory = onSnapshot(historyRef, (docSnap) => {
+          if (docSnap.exists()) {
+            setWeightHistory(docSnap.data().history || []);
+          } else {
+            setDoc(historyRef, { history: weightHistory });
+          }
+        }, (error) => console.log("Weight history sync error: ", error));
+
+        return () => {
+          unsubscribeProfile();
+          unsubscribeQuickFoods();
+          unsubscribeQuickWorkouts();
+          unsubscribeDailyLog();
+          unsubscribeHistory();
+        };
+      }, [user, selectedDate]);
+
+      // --- MATH & BIOMETRIC LOGIC ---
+      const getBMR = () => {
+        const { weight, height, age, gender } = profile;
+        if (gender === 'male') {
+          return (10 * weight) + (6.25 * height) - (5 * age) + 5;
+        } else {
+          return (10 * weight) + (6.25 * height) - (5 * age) - 161;
+        }
+      };
+
+      const getTDEE = () => {
+        const bmr = getBMR();
+        const factors = {
+          sedentary: 1.2,
+          light: 1.375,
+          moderate: 1.55,
+          active: 1.725,
+          veryActive: 1.9
+        };
+        const factor = factors[profile.activityLevel] || 1.55;
+        return Math.round(bmr * factor);
+      };
+
+      const getTargetCalories = () => {
+        const tdee = getTDEE();
+        const deficit = Math.round(1100 * profile.lossRate);
+        const target = tdee - deficit;
+        return target < 1200 ? 1200 : target;
+      };
+
+      const getCaloriesIntake = () => {
+        let total = 0;
+        Object.values(dailyLog.meals || {}).forEach(mealArray => {
+          if (Array.isArray(mealArray)) {
+            mealArray.forEach(item => {
+              total += Number(item.calories || 0);
+            });
+          }
+        });
+        return total;
+      };
+
+      const getCaloriesBurned = () => {
+        let total = 0;
+        if (Array.isArray(dailyLog.sports)) {
+          dailyLog.sports.forEach(sport => {
+            total += Number(sport.calories || 0);
+          });
+        }
+        if (Array.isArray(dailyLog.gymWorkouts)) {
+          dailyLog.gymWorkouts.forEach(gym => {
+            const sets = Number(gym.sets || 0);
+            total += sets * 8;
+          });
+        }
+        return total;
+      };
+
+      const targetCal = getTargetCalories();
+      const intakeCal = getCaloriesIntake();
+      const burnedCal = getCaloriesBurned();
+      const remainingCal = targetCal - intakeCal + burnedCal;
+
+      // --- DATABASE WRITE WRAPPERS ---
+      const saveProfileToDb = async (updatedProfile) => {
+        if (!user) return;
+        const profileDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'userData');
+        await setDoc(profileDocRef, updatedProfile);
+        triggerToast("Đã cập nhật thông tin cá nhân!");
+      };
+
+      const saveDailyLogToDb = async (updatedLog) => {
+        if (!user) return;
+        const dailyLogRef = doc(db, 'artifacts', appId, 'users', user.uid, 'dailyLogs', selectedDate);
+        await setDoc(dailyLogRef, updatedLog);
+      };
+
+      const logWeight = async (w) => {
+        const parsedWeight = parseFloat(w);
+        if (isNaN(parsedWeight) || parsedWeight <= 0) return;
+
+        const updatedLog = { ...dailyLog, weight: parsedWeight };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+
+        const historyDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'weightHistory', 'data');
+        const existingIndex = weightHistory.findIndex(h => h.date === selectedDate);
+        let newHistory = [...weightHistory];
+        if (existingIndex >= 0) {
+          newHistory[existingIndex].weight = parsedWeight;
+        } else {
+          newHistory.push({ date: selectedDate, weight: parsedWeight });
+        }
+        newHistory.sort((a, b) => new Date(a.date) - new Date(b.date));
+        setWeightHistory(newHistory);
+        await setDoc(historyDocRef, { history: newHistory });
+
+        const updatedProfile = { ...profile, weight: parsedWeight };
+        setProfile(updatedProfile);
+        const profileDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'userData');
+        await setDoc(profileDocRef, updatedProfile);
+
+        triggerToast("Đã ghi nhận cân nặng mới!");
+      };
+
+      // --- QUICK LIST HANDLERS ---
+      const saveQuickFood = async (foodItem) => {
+        if (!user) return;
+        const quickFoodsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickFoods', 'data');
+        const newItems = [...quickFoods, { ...foodItem, id: crypto.randomUUID() }];
+        setQuickFoods(newItems);
+        await setDoc(quickFoodsRef, { items: newItems });
+      };
+
+      const deleteQuickFood = async (id) => {
+        if (!user) return;
+        const quickFoodsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickFoods', 'data');
+        const newItems = quickFoods.filter(item => item.id !== id);
+        setQuickFoods(newItems);
+        await setDoc(quickFoodsRef, { items: newItems });
+        triggerToast("Đã xóa khỏi danh mục dùng nhanh");
+      };
+
+      const saveQuickWorkout = async (workoutItem) => {
+        if (!user) return;
+        const quickWorkoutsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickWorkouts', 'data');
+        const newItems = [...quickWorkouts, { ...workoutItem, id: crypto.randomUUID() }];
+        setQuickWorkouts(newItems);
+        await setDoc(quickWorkoutsRef, { items: newItems });
+      };
+
+      const deleteQuickWorkout = async (id) => {
+        if (!user) return;
+        const quickWorkoutsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'quickWorkouts', 'data');
+        const newItems = quickWorkouts.filter(item => item.id !== id);
+        setQuickWorkouts(newItems);
+        await setDoc(quickWorkoutsRef, { items: newItems });
+        triggerToast("Đã xóa khỏi danh mục dùng nhanh");
+      };
+
+      // --- MANUAL INPUT ACTIONS ---
+      const handleAddFoodManual = async () => {
+        if (!newFood.name || !newFood.calories) {
+          triggerToast("Vui lòng điền tên món ăn và số Calo", "error");
+          return;
+        }
+        const calVal = parseInt(newFood.calories);
+        const item = {
+          id: crypto.randomUUID(),
+          name: newFood.name,
+          amount: newFood.amount || "1 phần",
+          calories: isNaN(calVal) ? 100 : calVal
+        };
+
+        const updatedMeals = { ...dailyLog.meals };
+        updatedMeals[mealCategory] = [...(updatedMeals[mealCategory] || []), item];
+        const updatedLog = { ...dailyLog, meals: updatedMeals };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+
+        if (newFood.saveQuick) {
+          await saveQuickFood({
+            name: item.name,
+            amount: item.amount,
+            calories: item.calories,
+            category: mealCategory
+          });
+        }
+
+        setNewFood({ name: '', amount: '', calories: '', saveQuick: false });
+        setShowMealModal(false);
+        triggerToast("Đã thêm món ăn mới!");
+      };
+
+      const handleAddGymManual = async () => {
+        if (!newGym.name) {
+          triggerToast("Vui lòng nhập tên bài tập", "error");
+          return;
+        }
+        const item = {
+          id: crypto.randomUUID(),
+          name: newGym.name,
+          sets: Number(newGym.sets) || 4,
+          reps: Number(newGym.reps) || 12,
+          weight: Number(newGym.weight) || 0
+        };
+
+        const updatedGym = [...(dailyLog.gymWorkouts || []), item];
+        const updatedLog = { ...dailyLog, gymWorkouts: updatedGym };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+
+        if (newGym.saveQuick) {
+          await saveQuickWorkout({
+            name: item.name,
+            sets: item.sets,
+            reps: item.reps,
+            weight: item.weight,
+            type: 'gym'
+          });
+        }
+
+        setNewGym({ name: '', sets: 4, reps: 12, weight: 50, saveQuick: false });
+        setShowGymModal(false);
+        triggerToast("Đã thêm bài tập Gym!");
+      };
+
+      const handleAddSportManual = async () => {
+        if (!newSport.name) {
+          triggerToast("Vui lòng nhập môn thể thao", "error");
+          return;
+        }
+        const item = {
+          id: crypto.randomUUID(),
+          name: newSport.name,
+          duration: Number(newSport.duration) || 30,
+          calories: Number(newSport.calories) || 150
+        };
+
+        const updatedSports = [...(dailyLog.sports || []), item];
+        const updatedLog = { ...dailyLog, sports: updatedSports };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+
+        if (newSport.saveQuick) {
+          await saveQuickWorkout({
+            name: item.name,
+            duration: item.duration,
+            calories: item.calories,
+            type: 'sport'
+          });
+        }
+
+        setNewSport({ name: 'Chạy bộ', duration: 30, calories: 360, saveQuick: false });
+        setShowSportModal(false);
+        triggerToast("Đã thêm bài tập thể thao!");
+      };
+
+      // --- ADD FROM QUICK USE LISTS ---
+      const addQuickFoodToLog = async (qf) => {
+        const item = {
+          id: crypto.randomUUID(),
+          name: qf.name,
+          amount: qf.amount,
+          calories: qf.calories
+        };
+        const cat = qf.category || 'breakfast';
+        const updatedMeals = { ...dailyLog.meals };
+        updatedMeals[cat] = [...(updatedMeals[cat] || []), item];
+        const updatedLog = { ...dailyLog, meals: updatedMeals };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+        triggerToast(`Đã thêm nhanh ${qf.name}!`);
+      };
+
+      const addQuickWorkoutToLog = async (qw) => {
+        if (qw.type === 'gym') {
+          const item = {
+            id: crypto.randomUUID(),
+            name: qw.name,
+            sets: qw.sets,
+            reps: qw.reps,
+            weight: qw.weight
+          };
+          const updatedGym = [...(dailyLog.gymWorkouts || []), item];
+          const updatedLog = { ...dailyLog, gymWorkouts: updatedGym };
+          setDailyLog(updatedLog);
+          await saveDailyLogToDb(updatedLog);
+        } else {
+          const item = {
+            id: crypto.randomUUID(),
+            name: qw.name,
+            duration: qw.duration,
+            calories: qw.calories
+          };
+          const updatedSports = [...(dailyLog.sports || []), item];
+          const updatedLog = { ...dailyLog, sports: updatedSports };
+          setDailyLog(updatedLog);
+          await saveDailyLogToDb(updatedLog);
+        }
+        triggerToast(`Đã thêm nhanh ${qw.name}!`);
+      };
+
+      const removeFoodFromLog = async (category, id) => {
+        const updatedMeals = { ...dailyLog.meals };
+        updatedMeals[category] = (updatedMeals[category] || []).filter(item => item.id !== id);
+        const updatedLog = { ...dailyLog, meals: updatedMeals };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+        triggerToast("Đã xóa món ăn");
+      };
+
+      const removeGymFromLog = async (id) => {
+        const updatedGym = (dailyLog.gymWorkouts || []).filter(item => item.id !== id);
+        const updatedLog = { ...dailyLog, gymWorkouts: updatedGym };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+        triggerToast("Đã xóa bài tập");
+      };
+
+      const removeSportFromLog = async (id) => {
+        const updatedSports = (dailyLog.sports || []).filter(item => item.id !== id);
+        const updatedLog = { ...dailyLog, sports: updatedSports };
+        setDailyLog(updatedLog);
+        await saveDailyLogToDb(updatedLog);
+        triggerToast("Đã xóa hoạt động");
+      };
+
+      // --- SPEECH RECOGNITION TRIGGER ---
+      const startSpeechRecognition = () => {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          triggerToast("Trình duyệt của bạn không hỗ trợ nhận diện giọng nói.", "error");
+          return;
+        }
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'vi-VN';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+
+        setIsRecording(true);
+        recognition.start();
+
+        recognition.onresult = (event) => {
+          const speechToText = event.results[0][0].transcript;
+          setAiParserText(speechToText);
+          setIsRecording(false);
+          triggerToast("Đã ghi nhận được giọng nói!");
+        };
+
+        recognition.onerror = (event) => {
+          console.error(event.error);
+          setIsRecording(false);
+          triggerToast("Không thể ghi nhận giọng nói, vui lòng thử lại.", "error");
+        };
+
+        recognition.onend = () => {
+          setIsRecording(false);
+        };
+      };
+
+      // --- GEMINI API CALL WITH EXPONENTIAL BACKOFF & SCHEMA SUPPORT ---
+      const callGeminiAPI = async (promptText, systemInstruction, jsonSchema = null) => {
+        const apiKey = ""; // API Key auto-injected in env
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+        
+        const payload = {
+          contents: [{ parts: [{ text: promptText }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] }
+        };
+
+        if (jsonSchema) {
+          payload.generationConfig = {
+            responseMimeType: "application/json",
+            responseSchema: jsonSchema
+          };
+        }
+
+        const maxRetries = 5;
+        let delay = 1000;
+
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+          try {
+            const response = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+              throw new Error(`API response status: ${response.status}`);
+            }
+
+            const data = await response.json();
+            const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            return text;
+          } catch (err) {
+            if (attempt === maxRetries) {
+              throw err;
+            }
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay *= 2;
+          }
+        }
+      };
+
+      // --- AI FOOD/EXERCISE PARSER LOGIC WITH NATIVE JSON STRUCTURED OUTPUT ---
+      const handleAIParse = async () => {
+        if (!aiParserText.trim()) {
+          triggerToast("Vui lòng nhập nội dung hoặc bấm Micro để nói", "error");
+          return;
+        }
+
+        setParserLoading(true);
+        try {
+          let systemPrompt = "";
+          let targetSchema = null;
+
+          if (parserType === 'food') {
+            systemPrompt = `Bạn là một chuyên gia dinh dưỡng thông minh và chuẩn xác. Hãy phân tích nội dung tiếng Việt người dùng nhập/nói về thực phẩm họ đã nạp vào, ước tính lượng calo tương ứng và phân loại thích hợp.
+Phân chia vào một trong các bữa: "breakfast" (bữa sáng), "lunch" (bữa trưa), "dinner" (bữa tối), "snack" (bữa phụ).`;
+            targetSchema = foodSchema;
+          } else {
+            systemPrompt = `Bạn là một huấn luyện viên gym và thể hình cá nhân. Hãy phân tích bài tập của người dùng và chuyển đổi thành cấu trúc JSON tập luyện chi tiết.
+Phân loại tập luyện là "gym" hoặc "sport" và ước tính lượng calo tiêu thụ tương ứng.`;
+            targetSchema = workoutSchema;
+          }
+
+          const responseText = await callGeminiAPI(aiParserText, systemPrompt, targetSchema);
+          const parsedData = JSON.parse(responseText);
+
+          if (parserType === 'food') {
+            let cat = parsedData.category || 'breakfast';
+            if (!['breakfast', 'lunch', 'dinner', 'snack'].includes(cat)) {
+              cat = 'breakfast';
+            }
+
+            const parsedItems = parsedData.items || [];
+            if (parsedItems.length === 0) {
+              triggerToast("AI không nhận diện được món ăn nào trong câu này. Hãy thử nhập chi tiết hơn nhé!", "error");
+              setParserLoading(false);
+              return;
+            }
+
+            const newItems = parsedItems.map(item => ({
+              id: crypto.randomUUID(),
+              name: item.name,
+              amount: item.amount || "1 phần",
+              calories: Number(item.calories) || 100
+            }));
+
+            const updatedMeals = { ...dailyLog.meals };
+            updatedMeals[cat] = [...(updatedMeals[cat] || []), ...newItems];
+            const updatedLog = { ...dailyLog, meals: updatedMeals };
+            
+            setDailyLog(updatedLog);
+            await saveDailyLogToDb(updatedLog);
+            
+            const vietnameseMealName = cat === 'breakfast' ? 'Bữa sáng' : cat === 'lunch' ? 'Bữa trưa' : cat === 'dinner' ? 'Bữa tối' : 'Bữa phụ';
+            triggerToast(`AI đã tự động thêm ${newItems.length} món ăn vào ${vietnameseMealName} thành công!`);
+          } else {
+            const type = parsedData.type || 'gym';
+            const parsedItems = parsedData.items || [];
+            if (parsedItems.length === 0) {
+              triggerToast("AI không bóc tách được bài tập nào. Hãy thử diễn đạt rõ ràng hơn nhé!", "error");
+              setParserLoading(false);
+              return;
+            }
+
+            const newItems = parsedItems.map(item => ({
+              id: crypto.randomUUID(),
+              name: item.name,
+              sets: item.sets !== null && item.sets !== undefined ? Number(item.sets) : 4,
+              reps: item.reps !== null && item.reps !== undefined ? Number(item.reps) : 12,
+              weight: item.weight !== null && item.weight !== undefined ? Number(item.weight) : 0,
+              duration: item.duration !== null && item.duration !== undefined ? Number(item.duration) : 30,
+              calories: Number(item.calories) || 150
+            }));
+
+            let updatedLog = { ...dailyLog };
+            if (type === 'gym') {
+              updatedLog.gymWorkouts = [...(updatedLog.gymWorkouts || []), ...newItems];
+            } else {
+              updatedLog.sports = [...(updatedLog.sports || []), ...newItems];
+            }
+
+            setDailyLog(updatedLog);
+            await saveDailyLogToDb(updatedLog);
+            triggerToast(`AI đã ghi nhận thành công ${newItems.length} hoạt động tập luyện!`);
+          }
+
+          setAiParserText('');
+        } catch (err) {
+          console.error("AI Parser Error details:", err);
+          triggerToast("AI gặp lỗi khi xử lý dữ liệu. Vui lòng thử lại bằng câu ngắn gọn hơn!", "error");
+        } finally {
+          setParserLoading(false);
+        }
+      };
+
+      // --- AI PERSONAL TRAINER COACH CHAT ---
+      const sendCoachMessage = async () => {
+        if (!chatInput.trim()) return;
+
+        const userMsg = { role: 'user', text: chatInput };
+        const updatedMessages = [...chatMessages, userMsg];
+        setChatMessages(updatedMessages);
+        setChatInput('');
+        setAiLoading(true);
+
+        try {
+          const systemInstruction = `Bạn là huấn luyện viên thể hình cá nhân và chuyên gia dinh dưỡng cao cấp (AI Personal Coach).
+Bạn sẽ hướng dẫn và tư vấn cho Hội Viên với chỉ số hiện tại:
+- Tên: ${profile.name}
+- Tuổi: ${profile.age} tuổi
+- Chiều cao: ${profile.height} cm
+- Cân nặng hiện tại: ${profile.weight} kg (Mục tiêu: ${profile.targetWeight} kg)
+- Tốc độ giảm cân mong muốn: ${profile.lossRate} kg/tuần
+- Chỉ số BMR: ${getBMR()} kcal, TDEE: ${getTDEE()} kcal
+- Hạn mức Calo mục tiêu mỗi ngày: ${getTargetCalories()} kcal
+
+Hôm nay (${selectedDate}), họ đã:
+- Ăn vào: ${intakeCal} kcal
+- Tiêu hao qua tập luyện: ${burnedCal} kcal
+- Calo còn lại được phép nạp: ${remainingCal} kcal
+
+Hãy luôn phản hồi bằng tiếng Việt thân thiện, giàu động lực, tràn đầy năng lượng của một Personal Trainer thực thụ. Đưa ra lời khuyên thực tế nhất về lượng calo nạp/tiêu hao và động viên tinh thần họ.`;
+
+          const aiReply = await callGeminiAPI(chatInput, systemInstruction);
+          setChatMessages([...updatedMessages, { role: 'assistant', text: aiReply }]);
+        } catch (err) {
+          console.error(err);
+          setChatMessages([...updatedMessages, { role: 'assistant', text: "Tôi đang gặp trục trặc kết nối một chút. Hãy cho tôi biết câu hỏi của bạn một lần nữa nhé!" }]);
+        } finally {
+          setAiLoading(false);
+        }
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col md:flex-row font-sans antialiased pb-24 md:pb-0">
+          
+          {/* SIDE NAVIGATION BAR (Desktop) */}
+          <aside className="hidden md:flex md:w-64 bg-slate-900 border-r border-slate-800 flex-col shrink-0">
+            <div className="p-6 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <div className="bg-gradient-to-tr from-teal-500 to-emerald-500 p-2 rounded-xl text-slate-950">
+                  <svg className="w-6 h-6 font-bold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                </div>
+                <div>
+                  <h1 className="font-extrabold text-lg bg-gradient-to-r from-teal-400 to-emerald-400 bg-clip-text text-transparent">SlimAI Coach</h1>
+                  <span className="text-xs text-slate-400 font-medium">Bảo Vệ Calo Của Bạn</span>
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex-1 p-4 space-y-1.5">
+              <button 
+                onClick={() => setActiveTab('dashboard')} 
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all ${activeTab === 'dashboard' ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/10 text-teal-400 border border-teal-500/30 shadow-lg shadow-teal-500/5' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2v-4zM14 16a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2h-2a2 2 0 01-2-2v-4z" />
+                </svg>
+                <span>Tổng quan</span>
+              </button>
+
+              <button 
+                onClick={() => setActiveTab('meals')} 
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all ${activeTab === 'meals' ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/10 text-teal-400 border border-teal-500/30 shadow-lg shadow-teal-500/5' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m0-12.728l.707.707m12.728 12.728l.707-.707M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Nhật ký ăn uống</span>
+              </button>
+
+              <button 
+                onClick={() => setActiveTab('workouts')} 
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all ${activeTab === 'workouts' ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/10 text-teal-400 border border-teal-500/30 shadow-lg shadow-teal-500/5' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 002 2h1.5a3 3 0 013 3V16.5m-3-12.5a9 9 0 11-8.12 8.12" />
+                </svg>
+                <span>Nhật ký tập luyện</span>
+              </button>
+
+              <button 
+                onClick={() => setActiveTab('coach')} 
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all ${activeTab === 'coach' ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/10 text-teal-400 border border-teal-500/30 shadow-lg shadow-teal-500/5' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}
+              >
+                <span className="relative flex h-5 w-5 justify-center items-center">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-30"></span>
+                  <svg className="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+                  </svg>
+                </span>
+                <span>HLV Cá Nhân AI</span>
+              </button>
+
+              <button 
+                onClick={() => setActiveTab('profile')} 
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all ${activeTab === 'profile' ? 'bg-gradient-to-r from-teal-500/20 to-emerald-500/10 text-teal-400 border border-teal-500/30 shadow-lg shadow-teal-500/5' : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'}`}
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                </svg>
+                <span>Hồ sơ & Chỉ số</span>
+              </button>
+            </nav>
+
+            <div className="p-4 border-t border-slate-800 bg-slate-900/60">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-slate-700 flex items-center justify-center font-bold text-teal-400 border border-slate-600">
+                  {profile.name.charAt(0).toUpperCase()}
+                </div>
+                <div className="flex-1 overflow-hidden">
+                  <p className="text-sm font-bold text-slate-200 truncate">{profile.name}</p>
+                  <p className="text-xs text-slate-500 truncate">{profile.weight}kg ➔ {profile.targetWeight}kg</p>
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          {/* MOBILE HEADER & BOTTOM NAV BAR */}
+          <header className="md:hidden bg-slate-900 px-4 py-3 border-b border-slate-800 flex items-center justify-between sticky top-0 z-40">
+            <div className="flex items-center gap-2">
+              <div className="bg-gradient-to-tr from-teal-500 to-emerald-500 p-1.5 rounded-lg text-slate-950">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </div>
+              <span className="font-extrabold text-md bg-gradient-to-r from-teal-400 to-emerald-400 bg-clip-text text-transparent">SlimAI</span>
+            </div>
+            
+            <div className="flex items-center gap-2">
+              <input 
+                type="date" 
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-slate-800 border border-slate-700 text-xs rounded-lg px-2 py-1 text-slate-200 font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500"
+              />
+            </div>
+          </header>
+
+          {/* MAIN CONTAINER */}
+          <main className="flex-1 flex flex-col min-w-0 overflow-y-auto pb-24 md:pb-6">
+            
+            <div className="hidden md:flex px-8 py-4 border-b border-slate-800 bg-slate-900/40 items-center justify-between">
+              <div className="flex items-center gap-4">
+                <h2 className="text-xl font-extrabold text-slate-200 capitalize">
+                  {activeTab === 'dashboard' ? 'Tổng Quan' : activeTab === 'meals' ? 'Ăn Uống' : activeTab === 'workouts' ? 'Tập Luyện' : activeTab === 'coach' ? 'HLV AI' : 'Chỉ Số Cá Nhân'}
+                </h2>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-slate-400 font-medium">Chọn ngày xem:</span>
+                <input 
+                  type="date" 
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-sm text-slate-200 font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+
+            {/* TOAST SYSTEM */}
+            {toast.show && (
+              <div className={`fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-xl shadow-xl transition-all duration-300 transform translate-y-0 ${toast.type === 'success' ? 'bg-teal-500 text-slate-950 font-bold' : 'bg-rose-500 text-white font-bold'}`}>
+                <span>{toast.message}</span>
+              </div>
+            )}
+
+            {/* ACTIVE VIEW PORT */}
+            <div className="p-4 md:p-8 space-y-6 max-w-6xl w-full mx-auto">
+              
+              {/* -------------------- TAB 1: DASHBOARD -------------------- */}
+              {activeTab === 'dashboard' && (
+                <div className="space-y-6">
+                  
+                  {/* INTUITIVE CALORIE BUDGET DASH */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    
+                    {/* CALORIE PROGRESS RING */}
+                    <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 flex flex-col items-center justify-center relative overflow-hidden group">
+                      <div className="absolute top-0 right-0 w-32 h-32 bg-teal-500/5 rounded-full blur-2xl"></div>
+                      <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Trạng Thái Calo</h3>
+                      
+                      <div className="relative w-44 h-44 flex items-center justify-center">
+                        <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                          <circle cx="50" cy="50" r="40" stroke="#1e293b" strokeWidth="8" fill="transparent" />
+                          <circle 
+                            cx="50" 
+                            cy="50" 
+                            r="40" 
+                            stroke="url(#tealGradient)" 
+                            strokeWidth="8" 
+                            fill="transparent" 
+                            strokeDasharray={2 * Math.PI * 40}
+                            strokeDashoffset={2 * Math.PI * 40 * (1 - Math.min(intakeCal / targetCal, 1))}
+                            strokeLinecap="round"
+                          />
+                          <defs>
+                            <linearGradient id="tealGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#14b8a6" />
+                              <stop offset="100%" stopColor="#10b981" />
+                            </linearGradient>
+                          </defs>
+                        </svg>
+                        
+                        <div className="absolute text-center">
+                          <span className="block text-3xl font-black text-slate-50">{remainingCal}</span>
+                          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Kcal Còn Lại</span>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 text-center">
+                        <p className="text-xs text-slate-400">Đã nạp <span className="text-teal-400 font-bold">{intakeCal}</span> / Mục tiêu <span className="text-slate-300 font-semibold">{targetCal} kcal</span></p>
+                      </div>
+                    </div>
+
+                    {/* CALORIE FORMULA CALCULATOR */}
+                    <div className="lg:col-span-2 bg-slate-900/60 rounded-3xl p-6 border border-slate-800 flex flex-col justify-between">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-300 mb-2">Công thức Calo động của bạn</h3>
+                        <p className="text-xs text-slate-400 mb-4">Mức Calo được ăn hôm nay sẽ tăng lên tự động mỗi khi bạn tích cực tham gia các hoạt động tập luyện hoặc chơi thể thao.</p>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2 text-center items-center">
+                        <div className="bg-slate-800/60 rounded-2xl p-3 border border-slate-700/50">
+                          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Mục Tiêu</p>
+                          <span className="text-md md:text-xl font-extrabold text-slate-200">{targetCal}</span>
+                        </div>
+                        
+                        <div className="text-slate-500 font-bold text-lg">-</div>
+
+                        <div className="bg-slate-800/60 rounded-2xl p-3 border border-slate-700/50">
+                          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Ăn Vào</p>
+                          <span className="text-md md:text-xl font-extrabold text-teal-400">{intakeCal}</span>
+                        </div>
+
+                        <div className="text-slate-500 font-bold text-lg">+</div>
+
+                        <div className="bg-slate-800/60 rounded-2xl p-3 border border-slate-700/50">
+                          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Luyện Tập</p>
+                          <span className="text-md md:text-xl font-extrabold text-emerald-400">{burnedCal}</span>
+                        </div>
+
+                        <div className="text-slate-500 font-bold text-lg">=</div>
+
+                        <div className="bg-gradient-to-r from-teal-500/20 to-emerald-500/20 rounded-2xl p-3 border border-teal-500/30">
+                          <p className="text-[10px] text-teal-400 font-bold uppercase tracking-wide">Còn Lại</p>
+                          <span className="text-md md:text-xl font-extrabold text-teal-300">{remainingCal}</span>
+                        </div>
+                      </div>
+
+                      {/* Water Tracker Widget */}
+                      <div className="mt-4 pt-4 border-t border-slate-800 flex items-center justify-between">
+                        <span className="text-xs text-slate-400 font-semibold flex items-center gap-2">
+                          <svg className="w-4 h-4 text-sky-400" fill="currentColor" viewBox="0 0 20 20">
+                            <path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/>
+                          </svg>
+                          Nước uống hôm nay:
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button 
+                            onClick={async () => {
+                              const updatedLog = { ...dailyLog, water: Math.max(0, (dailyLog.water || 0) - 250) };
+                              setDailyLog(updatedLog);
+                              await saveDailyLogToDb(updatedLog);
+                              triggerToast("Bớt 250ml nước");
+                            }}
+                            className="bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 px-2 py-0.5 rounded text-xs animate-none"
+                          >
+                            -
+                          </button>
+                          <span className="text-xs font-bold text-sky-400">{dailyLog.water || 0} ml</span>
+                          <button 
+                            onClick={async () => {
+                              const updatedLog = { ...dailyLog, water: (dailyLog.water || 0) + 250 };
+                              setDailyLog(updatedLog);
+                              await saveDailyLogToDb(updatedLog);
+                              triggerToast("Thêm 250ml nước thành công!");
+                            }}
+                            className="bg-slate-850 hover:bg-slate-800 text-sky-400 px-2.5 py-1 rounded text-xs font-bold border border-sky-500/20 shadow-md shadow-sky-500/5"
+                          >
+                            + 250ml
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Weight Quick Log Widget */}
+                      <div className="mt-4 pt-4 border-t border-slate-800 flex items-center justify-between">
+                        <span className="text-xs text-slate-400 font-semibold">Cân nặng hôm nay:</span>
+                        <div className="flex items-center gap-2">
+                          <input 
+                            type="number" 
+                            step="0.1" 
+                            placeholder={dailyLog.weight || profile.weight}
+                            onBlur={(e) => logWeight(e.target.value)}
+                            className="bg-slate-800 border border-slate-700 rounded-lg w-20 px-2 py-1 text-xs text-center text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                          />
+                          <span className="text-xs text-slate-400 font-semibold">kg</span>
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                  {/* WEIGHT PROGRESS GRAPH CARD */}
+                  <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-300">Biểu Đồ Xu Hướng Cân Nặng</h3>
+                        <p className="text-xs text-slate-400">Theo dõi tiến trình giảm dần từ {profile.weight}kg về đích {profile.targetWeight}kg</p>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-xs font-bold text-emerald-400 block">Dự kiến đạt mục tiêu</span>
+                        <span className="text-[10px] text-slate-500 font-medium">Giảm {profile.lossRate}kg / tuần</span>
+                      </div>
+                    </div>
+
+                    {/* SVG Line Graph */}
+                    <div className="w-full h-48 bg-slate-950/40 rounded-2xl p-4 border border-slate-800/60 flex flex-col justify-end relative">
+                      <div className="absolute inset-x-0 top-1/4 border-b border-slate-800/30"></div>
+                      <div className="absolute inset-x-0 top-2/4 border-b border-slate-800/30"></div>
+                      <div className="absolute inset-x-0 top-3/4 border-b border-slate-800/30"></div>
+                      
+                      <div className="w-full h-full relative z-10 flex items-end">
+                        <svg className="w-full h-32" viewBox="0 0 400 100" preserveAspectRatio="none">
+                          <line x1="0" y1="20" x2="400" y2="80" stroke="#64748b" strokeWidth="1" strokeDasharray="4 4" />
+                          <path 
+                            d={`M 0,20 L 100,35 L 200,48 L 300,60 L 400,${80 - (profile.weight - profile.targetWeight) * 3}`}
+                            fill="none"
+                            stroke="url(#chartGradient)"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                          />
+                          <defs>
+                            <linearGradient id="chartGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor="#14b8a6" />
+                              <stop offset="100%" stopColor="#10b981" />
+                            </linearGradient>
+                          </defs>
+                        </svg>
+
+                        <div className="absolute left-[0%] bottom-[68%] w-2 h-2 rounded-full bg-teal-400 ring-4 ring-teal-500/20 group">
+                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-slate-800 text-[10px] px-1 rounded text-slate-300 font-bold">81.0</span>
+                        </div>
+                        <div className="absolute left-[25%] bottom-[53%] w-2 h-2 rounded-full bg-teal-400 ring-4 ring-teal-500/20">
+                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-slate-800 text-[10px] px-1 rounded text-slate-300 font-bold">80.2</span>
+                        </div>
+                        <div className="absolute left-[50%] bottom-[40%] w-2 h-2 rounded-full bg-teal-400 ring-4 ring-teal-500/20">
+                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-slate-800 text-[10px] px-1 rounded text-slate-300 font-bold">79.5</span>
+                        </div>
+                        <div className="absolute left-[75%] bottom-[28%] w-2 h-2 rounded-full bg-teal-400 ring-4 ring-teal-500/20">
+                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 bg-slate-800 text-[10px] px-1 rounded text-slate-300 font-bold">78.8</span>
+                        </div>
+                        <div className="absolute right-0 bottom-[10%] w-2.5 h-2.5 rounded-full bg-emerald-400 ring-4 ring-emerald-500/20 animate-pulse">
+                          <span className="absolute -top-6 right-0 bg-emerald-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded font-extrabold">Mục Tiêu: {profile.targetWeight}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* QUICK CHAT ADVISOR SHORTCUT */}
+                  <div className="bg-gradient-to-r from-teal-500/15 to-emerald-500/10 rounded-3xl p-6 border border-teal-500/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <div className="bg-teal-500/20 p-3 rounded-2xl text-teal-400 shrink-0">
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                        </svg>
+                      </div>
+                      <div>
+                        <h4 className="font-bold text-slate-100">Cần tư vấn từ Huấn Luyện Viên AI?</h4>
+                        <p className="text-xs text-slate-400">Đặt câu hỏi về chế độ ăn hoặc tập luyện phù hợp nhất cho cơ thể bạn hôm nay.</p>
+                      </div>
+                    </div>
+                    <button 
+                      onClick={() => setActiveTab('coach')} 
+                      className="bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-600 hover:to-emerald-600 text-slate-950 font-extrabold text-xs px-6 py-3 rounded-xl transition-all shadow-lg shadow-teal-500/20 text-center"
+                    >
+                      Bắt Đầu Chat Ngay
+                    </button>
+                  </div>
+
+                </div>
+              )}
+
+              {/* -------------------- TAB 2: MEALS -------------------- */}
+              {activeTab === 'meals' && (
+                <div className="space-y-6">
+                  
+                  {/* SPECIAL AI FOOD PARSER LOG INBOX */}
+                  <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 space-y-4 relative overflow-hidden">
+                    <div className="absolute top-0 right-0 w-32 h-32 bg-teal-500/5 rounded-full blur-2xl"></div>
+                    
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="bg-teal-500/10 p-1.5 rounded-lg text-teal-400">
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+                          </svg>
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-200">AI Food Parser (Nhập liệu thông minh)</h3>
+                      </div>
+                      <span className="text-[10px] bg-teal-500/10 text-teal-400 px-2.5 py-0.5 rounded-full font-bold">Thần tốc</span>
+                    </div>
+
+                    <p className="text-xs text-slate-400">Gõ hoặc nói tự nhiên những món bạn đã ăn. AI sẽ tự tính calo và thêm trực tiếp vào nhật ký ngày hôm nay.</p>
+
+                    <div className="relative">
+                      <textarea 
+                        value={aiParserText}
+                        onChange={(e) => setAiParserText(e.target.value)}
+                        placeholder="Ví dụ: 'Sáng nay ăn 2 quả trứng ốp, 1 lát bánh mì đen và 1 cốc sữa chua không đường'"
+                        rows="3"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-2xl p-4 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-500/50 pr-12 focus:border-teal-500"
+                      />
+                      
+                      <button 
+                        onClick={startSpeechRecognition}
+                        className={`absolute right-3 bottom-3 p-2.5 rounded-xl transition-all ${isRecording ? 'bg-rose-500 text-white animate-pulse' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}`}
+                        title="Nói trực tiếp bằng giọng nói"
+                      >
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                        </svg>
+                      </button>
+                    </div>
+
+                    <div className="flex gap-4 items-center">
+                      <div className="flex-1 flex gap-2">
+                        <button 
+                          onClick={() => setParserType('food')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${parserType === 'food' ? 'bg-slate-800 text-teal-400 border border-teal-500/20' : 'text-slate-500 hover:text-slate-400'}`}
+                        >
+                          Đồ ăn
+                        </button>
+                        <button 
+                          onClick={() => setParserType('workout')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${parserType === 'workout' ? 'bg-slate-800 text-teal-400 border border-teal-500/20' : 'text-slate-500 hover:text-slate-400'}`}
+                        >
+                          Tập luyện
+                        </button>
+                      </div>
+
+                      <button 
+                        onClick={handleAIParse}
+                        disabled={parserLoading}
+                        className="bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-600 hover:to-emerald-600 text-slate-950 font-bold text-xs px-5 py-2.5 rounded-xl transition-all flex items-center gap-2"
+                      >
+                        {parserLoading ? (
+                          <span className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></span>
+                        ) : (
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                          </svg>
+                        )}
+                        <span>Phân Tích AI</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* MEALS DETAIL SECTION */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    
+                    <div className="lg:col-span-2 space-y-4">
+                      {['breakfast', 'lunch', 'dinner', 'snack'].map((cat) => {
+                        const VietnameseNames = {
+                          breakfast: 'Bữa sáng',
+                          lunch: 'Bữa trưa',
+                          dinner: 'Bữa tối',
+                          snack: 'Bữa phụ'
+                        };
+                        const mealItems = dailyLog.meals?.[cat] || [];
+                        const totalCalForMeal = mealItems.reduce((acc, curr) => acc + Number(curr.calories || 0), 0);
+
+                        return (
+                          <div key={cat} className="bg-slate-900/60 rounded-2xl p-5 border border-slate-800 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <span className="w-1.5 h-6 bg-teal-500 rounded-full"></span>
+                                <h4 className="font-bold text-slate-200 capitalize">{VietnameseNames[cat]}</h4>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className="text-xs text-slate-400 font-bold">{totalCalForMeal} kcal</span>
+                                <button 
+                                  onClick={() => { setMealCategory(cat); setShowMealModal(true); }}
+                                  className="bg-slate-800 text-slate-300 hover:bg-slate-700 p-1.5 rounded-lg text-xs"
+                                >
+                                  + Thêm món
+                                </button>
+                              </div>
+                            </div>
+
+                            {mealItems.length === 0 ? (
+                              <p className="text-xs text-slate-600 italic">Chưa ghi nhận món ăn nào</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {mealItems.map((item) => (
+                                  <div key={item.id} className="flex items-center justify-between bg-slate-950/40 p-2.5 rounded-xl border border-slate-800/40">
+                                    <div>
+                                      <p className="text-xs font-bold text-slate-300">{item.name}</p>
+                                      <span className="text-[10px] text-slate-500">{item.amount}</span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <span className="text-xs text-teal-400 font-semibold">{item.calories} kcal</span>
+                                      <button 
+                                        onClick={() => removeFoodFromLog(cat, item.id)}
+                                        className="text-slate-600 hover:text-rose-400 p-1 rounded-lg transition-colors"
+                                      >
+                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                        </svg>
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* QUICK USE FOOD LIST */}
+                    <div className="space-y-4">
+                      <div className="bg-slate-900/60 rounded-3xl p-5 border border-slate-800 space-y-4">
+                        <h3 className="text-sm font-bold text-slate-200">Món Ăn Dùng Nhanh</h3>
+                        <p className="text-[11px] text-slate-500">Chạm để thêm nhanh vào nhật ký. Bấm thùng rác để dọn sạch danh sách bất kỳ lúc nào.</p>
+                        
+                        <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                          {quickFoods.map((qf) => (
+                            <div key={qf.id} className="flex items-center justify-between bg-slate-950/60 p-3 rounded-2xl border border-slate-800 hover:border-teal-500/30 transition-all group">
+                              <button 
+                                onClick={() => addQuickFoodToLog(qf)}
+                                className="flex-1 text-left"
+                              >
+                                <p className="text-xs font-bold text-slate-200">{qf.name}</p>
+                                <span className="text-[10px] text-slate-500">{qf.amount} • {qf.category === 'breakfast' ? 'Sáng' : qf.category === 'lunch' ? 'Trưa' : qf.category === 'dinner' ? 'Tối' : 'Phụ'}</span>
+                              </button>
+                              
+                              <div className="flex items-center gap-3">
+                                <span className="text-xs text-teal-400 font-bold">{qf.calories} kcal</span>
+                                <button 
+                                  onClick={() => deleteQuickFood(qf.id)}
+                                  className="text-slate-700 hover:text-rose-400 p-1"
+                                >
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                </div>
+              )}
+
+              {/* -------------------- TAB 3: WORKOUTS -------------------- */}
+              {activeTab === 'workouts' && (
+                <div className="space-y-6">
+                  
+                  {/* GOALS WEEKLY BAR */}
+                  <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <h3 className="font-bold text-slate-200">Mục tiêu tuần</h3>
+                      <p className="text-xs text-slate-400">Bạn đã dự định tập luyện 3-5 ngày trong tuần để thúc đẩy TDEE đạt {getTDEE()} Kcal.</p>
+                    </div>
+                    
+                    <div className="flex items-center gap-2">
+                      {['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((day, idx) => {
+                        const isTrained = idx % 2 === 0; 
+                        return (
+                          <div key={day} className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] text-slate-500 font-bold">{day}</span>
+                            <div className={`w-8 h-8 rounded-xl flex items-center justify-center text-[10px] font-bold ${isTrained ? 'bg-gradient-to-tr from-teal-500 to-emerald-500 text-slate-950 shadow-md shadow-teal-500/20' : 'bg-slate-800 text-slate-500 border border-slate-700/50'}`}>
+                              {isTrained ? '✓' : ''}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* GYM & SPORTS DIARY DETAILS */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    
+                    <div className="lg:col-span-2 space-y-4">
+                      
+                      {/* Gym Card */}
+                      <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="bg-teal-500/10 p-2 rounded-xl text-teal-400">
+                              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                              </svg>
+                            </span>
+                            <div>
+                              <h4 className="font-extrabold text-slate-200">Gym & Kháng Lực</h4>
+                              <p className="text-xs text-slate-400">Theo dõi tiến độ sức mạnh qua Set/Rep/Weight</p>
+                            </div>
+                          </div>
+                          <button 
+                            onClick={() => setShowGymModal(true)}
+                            className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-xl font-semibold"
+                          >
+                            + Thêm bài tạ
+                          </button>
+                        </div>
+
+                        {(dailyLog.gymWorkouts || []).length === 0 ? (
+                          <p className="text-xs text-slate-600 italic">Chưa ghi nhận bài tập kháng lực nào hôm nay</p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {(dailyLog.gymWorkouts || []).map((gym) => (
+                              <div key={gym.id} className="flex items-center justify-between bg-slate-950/60 p-3.5 rounded-2xl border border-slate-800/60">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-200">{gym.name}</p>
+                                  <span className="text-[10px] text-slate-500">{gym.sets} Hiệp • {gym.reps} Lần / Hiệp • {gym.weight} kg</span>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                  <span className="text-xs text-teal-400 font-bold">~ {gym.sets * 8} kcal</span>
+                                  <button 
+                                    onClick={() => removeGymFromLog(gym.id)}
+                                    className="text-slate-700 hover:text-rose-400 p-1"
+                                  >
+                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                    </svg>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Sports Card */}
+                      <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="bg-emerald-500/10 p-2 rounded-xl text-emerald-400">
+                              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                              </svg>
+                            </span>
+                            <div>
+                              <h4 className="font-extrabold text-slate-200">Thể Thao & Cardio</h4>
+                              <p className="text-xs text-slate-400">Chạy bộ, đá bóng, đạp xe tiêu hao calo trực tiếp</p>
+                            </div>
+                          </div>
+                          <button 
+                            onClick={() => setShowSportModal(true)}
+                            className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-xl font-semibold"
+                          >
+                            + Thêm thể thao
+                          </button>
+                        </div>
+
+                        {(dailyLog.sports || []).length === 0 ? (
+                          <p className="text-xs text-slate-600 italic">Chưa ghi nhận hoạt động cardio/thể thao nào hôm nay</p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {(dailyLog.sports || []).map((sport) => (
+                              <div key={sport.id} className="flex items-center justify-between bg-slate-950/60 p-3.5 rounded-2xl border border-slate-800/60">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-200">{sport.name}</p>
+                                  <span className="text-[10px] text-slate-500">{sport.duration} phút vận động</span>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                  <span className="text-xs text-emerald-400 font-bold">-{sport.calories} kcal</span>
+                                  <button 
+                                    onClick={() => removeSportFromLog(sport.id)}
+                                    className="text-slate-700 hover:text-rose-400 p-1"
+                                  >
+                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                    </svg>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                    </div>
+
+                    {/* QUICK USE WORKOUT LIST */}
+                    <div className="space-y-4">
+                      <div className="bg-slate-900/60 rounded-3xl p-5 border border-slate-800 space-y-4">
+                        <h3 className="text-sm font-bold text-slate-200">Giáo Án Dùng Nhanh</h3>
+                        <p className="text-[11px] text-slate-500">Chạm để áp dụng nhanh giáo án hoặc môn thể thao hôm nay.</p>
+                        
+                        <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                          {quickWorkouts.map((qw) => (
+                            <div key={qw.id} className="flex items-center justify-between bg-slate-950/60 p-3 rounded-2xl border border-slate-800 hover:border-teal-500/30 transition-all group">
+                              <button 
+                                onClick={() => addQuickWorkoutToLog(qw)}
+                                className="flex-1 text-left"
+                              >
+                                <p className="text-xs font-bold text-slate-200">{qw.name}</p>
+                                <span className="text-[10px] text-slate-500">
+                                  {qw.type === 'gym' ? `${qw.sets} Hiệp • ${qw.reps} Reps • ${qw.weight}kg` : `${qw.duration} phút • Sport`}
+                                </span>
+                              </button>
+                              
+                              <div className="flex items-center gap-3">
+                                <span className="text-xs text-emerald-400 font-bold">
+                                  {qw.type === 'gym' ? `~${qw.sets * 8} kcal` : `-${qw.calories} kcal`}
+                                </span>
+                                <button 
+                                  onClick={() => deleteQuickWorkout(qw.id)}
+                                  className="text-slate-700 hover:text-rose-400 p-1"
+                                >
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                </div>
+              )}
+
+              {/* -------------------- TAB 4: COACH AI -------------------- */}
+              {activeTab === 'coach' && (
+                <div className="max-w-4xl mx-auto bg-slate-900/60 rounded-3xl border border-slate-800 overflow-hidden flex flex-col h-[600px]">
+                  
+                  {/* Coach Header */}
+                  <div className="bg-slate-900 p-5 border-b border-slate-800 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="relative">
+                        <div className="w-10 h-10 bg-gradient-to-tr from-teal-500 to-emerald-500 rounded-full flex items-center justify-center text-slate-950 font-black">
+                          AI
+                        </div>
+                        <span className="absolute bottom-0 right-0 w-3.5 h-3.5 bg-emerald-500 border-2 border-slate-900 rounded-full"></span>
+                      </div>
+                      <div>
+                        <h3 className="font-extrabold text-slate-200">Huấn Luyện Viên Cá Nhân AI</h3>
+                        <p className="text-[10px] text-teal-400 font-semibold uppercase tracking-widest">SlimAI Assistant</p>
+                      </div>
+                    </div>
+                    
+                    <button 
+                      onClick={() => setChatMessages([{ role: 'assistant', text: 'Chào bạn! Tôi là Huấn luyện viên AI cá nhân của bạn. Hôm nay bạn tập luyện thế nào và muốn ăn gì nào?' }])}
+                      className="text-xs text-slate-500 hover:text-slate-300 font-semibold animate-none"
+                    >
+                      Xóa lịch sử chat
+                    </button>
+                  </div>
+
+                  {/* Chat Log Message Window */}
+                  <div className="flex-1 p-6 overflow-y-auto space-y-4 bg-slate-950/20">
+                    {chatMessages.map((msg, index) => (
+                      <div 
+                        key={index} 
+                        className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div 
+                          className={`max-w-lg p-4 rounded-2xl text-xs leading-relaxed ${msg.role === 'user' ? 'bg-gradient-to-tr from-teal-500 to-emerald-500 text-slate-950 font-bold rounded-tr-none' : 'bg-slate-800 border border-slate-700/60 text-slate-200 rounded-tl-none'}`}
+                        >
+                          {msg.text}
+                        </div>
+                      </div>
+                    ))}
+                    
+                    {aiLoading && (
+                      <div className="flex justify-start">
+                        <div className="bg-slate-800/80 border border-slate-700/60 p-4 rounded-2xl rounded-tl-none text-xs text-slate-400 flex items-center gap-3">
+                          <span className="w-2 h-2 bg-teal-400 rounded-full animate-bounce"></span>
+                          <span className="w-2 h-2 bg-teal-400 rounded-full animate-bounce delay-100"></span>
+                          <span className="w-2 h-2 bg-teal-400 rounded-full animate-bounce delay-200"></span>
+                          <span>Huấn luyện viên đang suy nghĩ...</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Chat Input Bar */}
+                  <div className="p-4 border-t border-slate-800 bg-slate-900 flex gap-3">
+                    <input 
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && sendCoachMessage()}
+                      placeholder="Hỏi HLV về thực đơn giảm cân, kỹ thuật squat, hay calo hôm nay..."
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
+                    />
+                    <button 
+                      onClick={sendCoachMessage}
+                      className="bg-gradient-to-tr from-teal-500 to-emerald-500 text-slate-950 font-bold px-5 py-3 rounded-xl hover:opacity-90 transition-all text-xs"
+                    >
+                      Gửi đi
+                    </button>
+                  </div>
+
+                </div>
+              )}
+
+              {/* -------------------- TAB 5: PROFILE -------------------- */}
+              {activeTab === 'profile' && (
+                <div className="max-w-3xl mx-auto space-y-6">
+                  
+                  {/* Dynamic calculations showcard */}
+                  <div className="bg-gradient-to-r from-teal-500/10 to-emerald-500/10 rounded-3xl p-6 border border-teal-500/20 grid grid-cols-1 md:grid-cols-3 gap-6 text-center">
+                    <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest block mb-2">Chỉ số BMR</span>
+                      <span className="text-2xl font-black text-teal-400">{getBMR()}</span>
+                      <span className="text-xs text-slate-500 block mt-1">kcal cơ bản</span>
+                    </div>
+                    
+                    <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest block mb-2">Chỉ số TDEE</span>
+                      <span className="text-2xl font-black text-emerald-400">{getTDEE()}</span>
+                      <span className="text-xs text-slate-500 block mt-1">kcal tiêu hao</span>
+                    </div>
+
+                    <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800/80">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest block mb-2">Hạn Mức Calo ăn</span>
+                      <span className="text-2xl font-black text-amber-400">{getTargetCalories()}</span>
+                      <span className="text-xs text-slate-500 block mt-1">kcal/ngày</span>
+                    </div>
+                  </div>
+
+                  {/* Edit Profile Form */}
+                  <div className="bg-slate-900/60 rounded-3xl p-6 border border-slate-800 space-y-6">
+                    <h3 className="font-extrabold text-slate-200 text-md">Thay đổi Chỉ số Cơ Thể</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Họ và tên của bạn</label>
+                        <input 
+                          type="text" 
+                          value={profile.name}
+                          onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Độ tuổi</label>
+                        <input 
+                          type="number" 
+                          value={profile.age}
+                          onChange={(e) => setProfile({ ...profile, age: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Giới tính</label>
+                        <select 
+                          value={profile.gender}
+                          onChange={(e) => setProfile({ ...profile, gender: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="male">Nam</option>
+                          <option value="female">Nữ</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Chiều cao (cm)</label>
+                        <input 
+                          type="number" 
+                          value={profile.height}
+                          onChange={(e) => setProfile({ ...profile, height: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Cân nặng hiện tại (kg)</label>
+                        <input 
+                          type="number" 
+                          value={profile.weight}
+                          onChange={(e) => setProfile({ ...profile, weight: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Cân nặng mục tiêu (kg)</label>
+                        <input 
+                          type="number" 
+                          value={profile.targetWeight}
+                          onChange={(e) => setProfile({ ...profile, targetWeight: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Tốc độ giảm mong muốn / tuần</label>
+                        <select 
+                          value={profile.lossRate}
+                          onChange={(e) => setProfile({ ...profile, lossRate: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="0.3">Giảm chậm, an toàn (0.3 kg / tuần)</option>
+                          <option value="0.5">Giảm vừa phải (0.5 kg / tuần)</option>
+                          <option value="0.7">Giảm nhanh (0.7 kg / tuần)</option>
+                          <option value="0.9">Giảm cực nhanh, tối đa (0.9 kg / tuần)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs text-slate-400 font-semibold block">Tần suất vận động thể chất</label>
+                        <select 
+                          value={profile.activityLevel}
+                          onChange={(e) => setProfile({ ...profile, activityLevel: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                        >
+                          <option value="sedentary">Ít vận động (Chỉ ngồi văn phòng)</option>
+                          <option value="light">Vận động nhẹ (Tập nhẹ 1-3 ngày/tuần)</option>
+                          <option value="moderate">Vận động vừa (Tập Gym/thể thao 3-5 ngày/tuần)</option>
+                          <option value="active">Vận động nhiều (Tập nặng 6-7 ngày/tuần)</option>
+                          <option value="veryActive">Rất nặng (Lao động nặng/vận động viên)</option>
+                        </select>
+                      </div>
+
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-800 flex justify-end">
+                      <button 
+                        onClick={() => saveProfileToDb(profile)}
+                        className="bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold px-6 py-3 rounded-xl hover:opacity-90 transition-all text-xs"
+                      >
+                        Lưu cấu hình
+                      </button>
+                    </div>
+
+                  </div>
+
+                </div>
+              )}
+
+            </div>
+          </main>
+
+          {/* MOBILE BOTTOM NAVIGATION BAR */}
+          <footer className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-800 py-2.5 px-4 flex justify-between items-center z-40">
+            <button 
+              onClick={() => setActiveTab('dashboard')}
+              className={`flex flex-col items-center gap-1 shrink-0 ${activeTab === 'dashboard' ? 'text-teal-400' : 'text-slate-500'}`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6z" />
+              </svg>
+              <span className="text-[9px] font-bold">Tổng quan</span>
+            </button>
+
+            <button 
+              onClick={() => setActiveTab('meals')}
+              className={`flex flex-col items-center gap-1 shrink-0 ${activeTab === 'meals' ? 'text-teal-400' : 'text-slate-500'}`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 3v1m0 16v1" />
+              </svg>
+              <span className="text-[9px] font-bold">Ăn uống</span>
+            </button>
+
+            <button 
+              onClick={() => setActiveTab('workouts')}
+              className={`flex flex-col items-center gap-1 shrink-0 ${activeTab === 'workouts' ? 'text-teal-400' : 'text-slate-500'}`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3.055 11H5a2 2 0 012 2v1" />
+              </svg>
+              <span className="text-[9px] font-bold">Tập luyện</span>
+            </button>
+
+            <button 
+              onClick={() => setActiveTab('coach')}
+              className={`flex flex-col items-center gap-1 shrink-0 relative ${activeTab === 'coach' ? 'text-teal-400' : 'text-slate-500'}`}
+            >
+              <span className="absolute top-0 right-1 w-2 h-2 bg-teal-400 rounded-full animate-ping"></span>
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h.01M12 10h.01" />
+              </svg>
+              <span className="text-[9px] font-bold">Huấn luyện</span>
+            </button>
+
+            <button 
+              onClick={() => setActiveTab('profile')}
+              className={`flex flex-col items-center gap-1 shrink-0 ${activeTab === 'profile' ? 'text-teal-400' : 'text-slate-500'}`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0" />
+              </svg>
+              <span className="text-[9px] font-bold">Cá nhân</span>
+            </button>
+          </footer>
+
+          {/* -------------------- MEAL ADD MODAL -------------------- */}
+          {showMealModal && (
+            <div className="fixed inset-0 bg-slate-950/85 flex items-center justify-center p-4 z-50 backdrop-blur-sm">
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-slate-100 text-sm">Thêm Món Ăn</h3>
+                  <button onClick={() => setShowMealModal(false)} className="text-slate-400 hover:text-slate-200">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Tên món ăn</label>
+                    <input 
+                      type="text" 
+                      value={newFood.name}
+                      onChange={(e) => setNewFood({ ...newFood, name: e.target.value })}
+                      placeholder="Ví dụ: Ức gà áp chảo, cơm gạo lứt"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Số lượng</label>
+                      <input 
+                        type="text" 
+                        value={newFood.amount}
+                        onChange={(e) => setNewFood({ ...newFood, amount: e.target.value })}
+                        placeholder="200g, 1 bát..."
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                      />
+                    </div>
+                    
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Số Calo (kcal)</label>
+                      <input 
+                        type="number" 
+                        value={newFood.calories}
+                        onChange={(e) => setNewFood({ ...newFood, calories: e.target.value })}
+                        placeholder="330..."
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2.5 cursor-pointer pt-2">
+                    <input 
+                      type="checkbox"
+                      checked={newFood.saveQuick}
+                      onChange={(e) => setNewFood({ ...newFood, saveQuick: e.target.checked })}
+                      className="rounded border-slate-800 bg-slate-950 text-teal-500 focus:ring-teal-500 h-4 w-4"
+                    />
+                    <span className="text-xs text-slate-300 font-medium">Lưu món này vào danh mục dùng nhanh</span>
+                  </label>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800 flex gap-3">
+                  <button 
+                    onClick={() => setShowMealModal(false)}
+                    className="flex-1 bg-slate-800 text-slate-300 py-3 rounded-xl font-semibold hover:bg-slate-750 transition-all text-xs"
+                  >
+                    Hủy bỏ
+                  </button>
+                  <button 
+                    onClick={handleAddFoodManual}
+                    className="flex-1 bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold py-3 rounded-xl transition-all text-xs"
+                  >
+                    Ghi nhận
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* -------------------- GYM ADD MODAL -------------------- */}
+          {showGymModal && (
+            <div className="fixed inset-0 bg-slate-950/85 flex items-center justify-center p-4 z-50 backdrop-blur-sm">
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-slate-100 text-sm">Thêm Bài Tập Gym</h3>
+                  <button onClick={() => setShowGymModal(false)} className="text-slate-400 hover:text-slate-200">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Tên bài tập</label>
+                    <input 
+                      type="text" 
+                      value={newGym.name}
+                      onChange={(e) => setNewGym({ ...newGym, name: e.target.value })}
+                      placeholder="Ví dụ: Bench Press (Đẩy ngực)"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Số Set</label>
+                      <input 
+                        type="number" 
+                        value={newGym.sets}
+                        onChange={(e) => setNewGym({ ...newGym, sets: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 text-center animate-none"
+                      />
+                    </div>
+                    
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Reps/Set</label>
+                      <input 
+                        type="number" 
+                        value={newGym.reps}
+                        onChange={(e) => setNewGym({ ...newGym, reps: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 text-center animate-none"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Mức tạ (kg)</label>
+                      <input 
+                        type="number" 
+                        value={newGym.weight}
+                        onChange={(e) => setNewGym({ ...newGym, weight: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 text-center animate-none"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2.5 cursor-pointer pt-2">
+                    <input 
+                      type="checkbox"
+                      checked={newGym.saveQuick}
+                      onChange={(e) => setNewGym({ ...newGym, saveQuick: e.target.checked })}
+                      className="rounded border-slate-800 bg-slate-950 text-teal-500 focus:ring-teal-500 h-4 w-4"
+                    />
+                    <span className="text-xs text-slate-300 font-medium">Lưu bài này vào danh mục dùng nhanh</span>
+                  </label>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800 flex gap-3">
+                  <button 
+                    onClick={() => setShowGymModal(false)}
+                    className="flex-1 bg-slate-800 text-slate-300 py-3 rounded-xl font-semibold hover:bg-slate-750 transition-all text-xs"
+                  >
+                    Hủy bỏ
+                  </button>
+                  <button 
+                    onClick={handleAddGymManual}
+                    className="flex-1 bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold py-3 rounded-xl transition-all text-xs"
+                  >
+                    Ghi nhận
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* -------------------- SPORT ADD MODAL -------------------- */}
+          {showSportModal && (
+            <div className="fixed inset-0 bg-slate-950/85 flex items-center justify-center p-4 z-50 backdrop-blur-sm">
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-slate-100 text-sm">Thêm Bài Thể Thao</h3>
+                  <button onClick={() => setShowSportModal(false)} className="text-slate-400 hover:text-slate-200">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Môn thể thao / Hoạt động</label>
+                    <input 
+                      type="text" 
+                      value={newSport.name}
+                      onChange={(e) => setNewSport({ ...newSport, name: e.target.value })}
+                      placeholder="Ví dụ: Chạy bộ ngoài trời, bóng đá, cầu lông..."
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Thời gian (Phút)</label>
+                      <input 
+                        type="number" 
+                        value={newSport.duration}
+                        onChange={(e) => setNewSport({ ...newSport, duration: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 text-center animate-none"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wide">Calo tiêu thụ (kcal)</label>
+                      <input 
+                        type="number" 
+                        value={newSport.calories}
+                        onChange={(e) => setNewSport({ ...newSport, calories: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 text-center animate-none"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2.5 cursor-pointer pt-2">
+                    <input 
+                      type="checkbox"
+                      checked={newSport.saveQuick}
+                      onChange={(e) => setNewSport({ ...newSport, saveQuick: e.target.checked })}
+                      className="rounded border-slate-800 bg-slate-950 text-teal-500 focus:ring-teal-500 h-4 w-4"
+                    />
+                    <span className="text-xs text-slate-300 font-medium">Lưu vào danh mục dùng nhanh</span>
+                  </label>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800 flex gap-3">
+                  <button 
+                    onClick={() => setShowSportModal(false)}
+                    className="flex-1 bg-slate-800 text-slate-300 py-3 rounded-xl font-semibold hover:bg-slate-750 transition-all text-xs"
+                  >
+                    Hủy bỏ
+                  </button>
+                  <button 
+                    onClick={handleAddSportManual}
+                    className="flex-1 bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold py-3 rounded-xl transition-all text-xs"
+                  >
+                    Ghi nhận
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+        </div>
+      );
+    }
+
+    const container = document.getElementById('root');
+    const root = ReactDOM.createRoot(container);
+    root.render(<App />);
+  </script>
+</body>
+</html>
